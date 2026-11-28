@@ -22,6 +22,7 @@ function sanitizeObject(obj: any, depth = 0): any {
     if (obj !== null && typeof obj === 'object') {
         const sanitized: any = {};
         for (const key of Object.keys(obj)) {
+            if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
             sanitized[key] = sanitizeObject(obj[key], depth + 1);
         }
         return sanitized;
@@ -149,10 +150,16 @@ async function getConfig(key: string): Promise<MosqueConfig> {
     }
 }
 
-async function saveConfig(key: string, config: MosqueConfig) {
+class ConfigConflictError extends Error {}
+
+async function saveConfig(key: string, config: MosqueConfig, expectedVersion: number) {
     const connection = await pool.getConnection();
     try {
         await connection.beginTransaction();
+        const [rows]: any = await connection.query('SELECT config_json FROM mosque_configs WHERE mosque_key = ? FOR UPDATE', [key]);
+        const stored = rows[0]?.config_json;
+        const actual = typeof stored === 'string' ? JSON.parse(stored) : stored;
+        if (!actual || (actual.version || 0) !== expectedVersion) throw new ConfigConflictError('Configuration changed');
 
         // Strip normalized data before saving to JSON blob
         const jsonConfig = JSON.parse(JSON.stringify(config));
@@ -280,8 +287,11 @@ async function handlePost(request: NextRequest) {
         return NextResponse.json({ success: false, message: 'Invalid configuration', issues: checked.error.issues.map(issue => ({ path: issue.path, message: issue.message })) }, { status: 400, headers: corsHeaders });
     }
     try {
-        await saveConfig(key, newConfig);
-    } catch {
+        await saveConfig(key, newConfig, currentConfig.version || 0);
+    } catch (error) {
+        if (error instanceof ConfigConflictError) {
+            return NextResponse.json({ success: false, message: 'Configuration changed; reload and retry' }, { status: 409, headers: corsHeaders });
+        }
         return NextResponse.json({ success: false, message: 'Unable to save configuration' }, { status: 503, headers: corsHeaders });
     }
 
