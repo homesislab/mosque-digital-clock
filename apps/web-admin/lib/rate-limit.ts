@@ -57,7 +57,7 @@ const RATE_LIMIT_CONFIGS: Record<string, RateLimitConfig> = {
         windowMs: 60 * 60 * 1000, // 1 hour
         maxRequests: 20, // 20 uploads per hour
         message: 'Upload terlalu sering. Coba lagi dalam 1 jam.',
-        skipSuccessfulRequests: true,
+        skipSuccessfulRequests: false,
     },
 };
 
