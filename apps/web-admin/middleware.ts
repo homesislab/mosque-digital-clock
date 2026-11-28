@@ -12,14 +12,19 @@ export function middleware(request: NextRequest) {
 
     const response = NextResponse.next();
 
-    // Add CORS headers for public API endpoints
-    // Reflect request origin instead of wildcard to prevent credentialed cross-origin attacks
+    // Credentialed CORS is restricted to explicitly trusted origins.
+    const origin = request.headers.get('origin');
+    const trustedOrigins = (process.env.CORS_ALLOWED_ORIGINS || '').split(',').map(value => value.trim()).filter(Boolean);
+    const trusted = !!origin && (origin === request.nextUrl.origin || trustedOrigins.includes(origin));
+    if (origin && !trusted && !['GET', 'HEAD', 'OPTIONS'].includes(request.method) && session) {
+        return NextResponse.json({ success: false, message: 'Origin not allowed' }, { status: 403 });
+    }
     if (isPublicApi || isUploads || isOptions) {
-        const origin = request.headers.get('origin') || '*';
-        response.headers.set('Access-Control-Allow-Origin', origin);
+        response.headers.set('Access-Control-Allow-Origin', trusted && origin ? origin : '*');
         response.headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-        response.headers.set('Access-Control-Allow-Headers', 'Content-Type, x-clock-client, x-device-id');
-        response.headers.set('Access-Control-Allow-Credentials', 'true');
+        response.headers.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-clock-client, x-device-id');
+        response.headers.append('Vary', 'Origin');
+        if (trusted) response.headers.set('Access-Control-Allow-Credentials', 'true');
     }
 
     // Handle OPTIONS early
