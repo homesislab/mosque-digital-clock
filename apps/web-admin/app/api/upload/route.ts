@@ -1,7 +1,7 @@
 export const dynamic = 'force-dynamic';
 import { NextResponse, NextRequest } from 'next/server';
 import { writeFile, appendFile, unlink, mkdir } from 'fs/promises';
-import { join } from 'path';
+import { join, basename } from 'path';
 import { withRateLimit } from '../../../lib/rate-limit';
 import { getUploadsDir } from '../../../lib/uploads-path';
 import { validateAccess } from '@/lib/auth';
@@ -46,6 +46,17 @@ async function handleUpload(request: NextRequest) {
             }
         }
 
+        const safeName = (name: string) => name.length <= 255 && name === basename(name) && !/[\\/\\\\\x00-\x1f]/.test(name) && name !== '.' && name !== '..';
+        if (!namesToCheck.every(safeName)) {
+            return NextResponse.json({ success: false, message: 'Invalid filename' }, { status: 400 });
+        }
+        if (chunkIndex !== null || totalChunks !== null || uploadId || originalFilename) {
+            if (!uploadId || !/^[a-zA-Z0-9_-]{1,100}$/.test(uploadId) || !originalFilename ||
+                chunkIndex === null || totalChunks === null || !/^\d+$/.test(chunkIndex) || !/^\d+$/.test(totalChunks) ||
+                Number(totalChunks) < 1 || Number(totalChunks) > 10000 || Number(chunkIndex) >= Number(totalChunks) || files.length !== 1) {
+                return NextResponse.json({ success: false, message: 'Invalid chunk metadata' }, { status: 400 });
+            }
+        }
         const uploadDir = getUploadsDir(key);
         await mkdir(uploadDir, { recursive: true });
 
@@ -76,6 +87,7 @@ async function handleUpload(request: NextRequest) {
                         await unlink(cPath);
                     } catch (err) {
                         console.error(`Failed to process chunk ${i}`, err);
+                        return NextResponse.json({ success: false, message: 'Chunk assembly failed' }, { status: 500 });
                     }
                 }
 
