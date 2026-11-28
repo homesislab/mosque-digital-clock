@@ -1,6 +1,6 @@
 export const dynamic = 'force-dynamic';
 import { NextResponse, NextRequest } from 'next/server';
-import { MosqueConfig } from '@mosque-digital-clock/shared-types';
+import { MosqueConfig, MosqueConfigSchema } from '@mosque-digital-clock/shared-types';
 import { validateAccess as validateSessionAccess } from '../../../lib/auth';
 import pool from '../../../lib/db';
 import { logger } from '../../lib/logger-server';
@@ -145,7 +145,7 @@ async function getConfig(key: string): Promise<MosqueConfig> {
         return defaultConfig;
     } catch (error) {
         console.error(`Error fetching config for ${key}:`, error);
-        return defaultConfig;
+        throw error;
     }
 }
 
@@ -228,10 +228,16 @@ export async function GET(request: Request) {
         }
     }
 
-    const config = await getConfig(key);
-    return NextResponse.json(config, {
-        headers: corsHeaders,
-    });
+    try {
+        const config = await getConfig(key);
+        if (isClient) {
+            const { wabot: _privateWabot, ...displayConfig } = config;
+            return NextResponse.json(displayConfig, { headers: corsHeaders });
+        }
+        return NextResponse.json(config, { headers: corsHeaders });
+    } catch {
+        return NextResponse.json({ success: false, message: 'Database Unavailable' }, { status: 503, headers: corsHeaders });
+    }
 }
 
 async function handlePost(request: NextRequest) {
@@ -262,9 +268,22 @@ async function handlePost(request: NextRequest) {
     // Sanitize all string values to prevent XSS
     const sanitizedBody = sanitizeObject(body);
 
-    const currentConfig = await getConfig(key);
-    const newConfig = { ...currentConfig, ...sanitizedBody, version: Date.now() };
-    await saveConfig(key, newConfig);
+    let currentConfig: MosqueConfig;
+    try {
+        currentConfig = await getConfig(key);
+    } catch {
+        return NextResponse.json({ success: false, message: 'Database Unavailable' }, { status: 503, headers: corsHeaders });
+    }
+    const newConfig = { ...currentConfig, ...sanitizedBody, version: Math.max(Date.now(), (currentConfig.version || 0) + 1) };
+    const checked = MosqueConfigSchema.safeParse(newConfig);
+    if (!checked.success) {
+        return NextResponse.json({ success: false, message: 'Invalid configuration', issues: checked.error.issues.map(issue => ({ path: issue.path, message: issue.message })) }, { status: 400, headers: corsHeaders });
+    }
+    try {
+        await saveConfig(key, newConfig);
+    } catch {
+        return NextResponse.json({ success: false, message: 'Unable to save configuration' }, { status: 503, headers: corsHeaders });
+    }
 
     // Broadcast change to all connected clients for this mosque
     broadcaster.broadcast(key, { type: 'CONFIG_UPDATED', newVersion: newConfig.version });
